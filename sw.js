@@ -1,4 +1,4 @@
-const C='flc-v3',F=['./','index.html','manifest.json','icon-192.png','icon-512.png','SolaimanLipi.ttf'];
+const C='flc-v4',F=['./','index.html','manifest.json','icon-192.png','icon-512.png','SolaimanLipi.ttf'];
 // একটি ফাইল না থাকলেও বাকিগুলো সেভ হবে
 self.addEventListener('install',e=>{e.waitUntil(caches.open(C).then(c=>Promise.allSettled(F.map(f=>c.add(f)))));self.skipWaiting()});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(n=>n!==C).map(n=>caches.delete(n)))).then(()=>clients.claim())));
