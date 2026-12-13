@@ -193,29 +193,42 @@ const GD={tok:'',exp:0,fid:'',cid:''};let gdBusy=false,gdDirty=false,gstat='',gd
 const CLIENT_ID=''; // Google OAuth Client ID এখানে বসান
 try{GD.cid=localStorage.getItem('flcgid')||''}catch(e){}
 if(CLIENT_ID)GD.cid=CLIENT_ID;
+const WORKER_URL=''; // Cloudflare Worker-এর ঠিকানা বসান (শেষে / ছাড়া)
+const FOLDER='আমার ফসল বর্ষ';
 const gdFlag=()=>{try{return localStorage.getItem('flcg1')}catch(e){}};
 const gdSay=m=>{gstat=m;if(tab=='set')soft()};
-const gdCard=()=>`<div class=card><h2>Google Drive সিঙ্ক (Android ও iPhone)</h2><div class=mu>একই Google অ্যাকাউন্টে যুক্ত সব ডিভাইসে তথ্য মিলবে। তথ্য থাকে তোমার Drive-এর গোপন অ্যাপ-ফোল্ডারে। আগে Google OAuth Client ID বসাতে হবে।</div><input id=gid placeholder="Google OAuth Client ID" value="${esc(GD.cid)}" ${CLIENT_ID?'hidden':''}><button data-act="gd">যুক্ত হও</button><div class=mu style="margin-top:6px">${esc(gstat||'বন্ধ')}</div></div>`;
+const gdCard=()=>`<div class=card><h2>Google Drive সিঙ্ক (Android ও iPhone)</h2><div class=mu>একই Google অ্যাকাউন্টে যুক্ত সব ডিভাইসে তথ্য মিলবে। একবার যুক্ত হলে ইন্টারনেট পেলেই নিজে থেকে সিঙ্ক হবে। তথ্য থাকে তোমার Google Drive-এর “আমার ফসল বর্ষ” ফোল্ডারে।</div><input id=gid placeholder="Google OAuth Client ID" value="${esc(GD.cid)}" ${CLIENT_ID?'hidden':''}><button data-act="gd">যুক্ত হও</button><div class=mu style="margin-top:6px">${esc(gstat||'বন্ধ')}</div></div>`;
 const loadGsi=()=>new Promise((ok,no)=>{if(window.google&&google.accounts)return ok();const x=document.createElement('script');x.src='https://accounts.google.com/gsi/client';x.onload=ok;x.onerror=()=>no(new Error('Google লোড হয়নি'));document.head.appendChild(x)});
-async function gdAuth(){await loadGsi();return new Promise((res,rej)=>{google.accounts.oauth2.initTokenClient({client_id:GD.cid,scope:'https://www.googleapis.com/auth/drive.appdata',callback:r=>{if(r.error)return rej(new Error(r.error));GD.tok=r.access_token;GD.exp=Date.now()+(r.expires_in-60)*1000;try{localStorage.setItem('flcg1','1')}catch(e){}res()},error_callback:e=>rej(new Error((e&&e.type)||'auth'))}).requestAccessToken({prompt:''})})}
+const gdKey=()=>{try{return localStorage.getItem('flcgk')}catch(e){}};
+const gdPost=async(path,body)=>{const r=await fetch(WORKER_URL+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),j=await r.json();
+if(!r.ok){if(r.status==401){try{localStorage.removeItem('flcgk');localStorage.removeItem('flcg1')}catch(e){}throw new Error('আবার “যুক্ত হও” চাপুন')}throw new Error(j.error||r.status)}return j};
+const gdUse=j=>{GD.tok=j.access_token;GD.exp=Date.now()+(j.expires_in-60)*1000};
+async function gdAuth(manual){if(!WORKER_URL)throw new Error('সার্ভারের ঠিকানা বসানো হয়নি');
+if(gdKey())return gdUse(await gdPost('/refresh',{key:gdKey()}));
+if(!manual)throw new Error('যুক্ত নেই');
+await loadGsi();const code=await new Promise((res,rej)=>google.accounts.oauth2.initCodeClient({client_id:GD.cid,scope:'https://www.googleapis.com/auth/drive.file',ux_mode:'popup',callback:r=>r.error?rej(new Error(r.error)):res(r.code),error_callback:e=>rej(new Error((e&&e.type)||'auth'))}).requestCode());
+const j=await gdPost('/exchange',{code});gdUse(j);try{localStorage.setItem('flcgk',j.key);localStorage.setItem('flcg1','1')}catch(e){}}
+if(WORKER_URL&&navigator.onLine)loadGsi().catch(()=>{});
 const gf=async(u,o={})=>{const r=await fetch(u,{...o,headers:{Authorization:'Bearer '+GD.tok,...(o.headers||{})}});if(r.status==401){GD.tok='';throw new Error('401')}if(!r.ok)throw new Error('drive '+r.status);return r};
 async function gdSync(manual){if(gdBusy||!GD.cid)return;gdBusy=true;try{
-if(!GD.tok||Date.now()>GD.exp){if(!manual&&!gdFlag()){gdSay('বন্ধ');return}await gdAuth()}
+if(!GD.tok||Date.now()>GD.exp){if(!manual&&!gdFlag()){gdSay('বন্ধ');return}await gdAuth(manual)}
 gdNeed=false;const U='https://www.googleapis.com/';
-if(!GD.fid){const j=await(await gf(U+"drive/v3/files?spaces=appDataFolder&q="+encodeURIComponent("name='flc-sync.json'")+"&fields=files(id)")).json();GD.fid=j.files&&j.files[0]?j.files[0].id:''}
+const find=async q=>{const j=await(await gf(U+'drive/v3/files?q='+encodeURIComponent(q+' and trashed=false')+'&fields=files(id)')).json();return j.files&&j.files[0]?j.files[0].id:''};
+let dir=await find("name='"+FOLDER+"' and mimeType='application/vnd.google-apps.folder'");
+if(!dir)dir=(await(await gf(U+'drive/v3/files?fields=id',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:FOLDER,mimeType:'application/vnd.google-apps.folder'})})).json()).id;
+GD.fid=await find("name='flc-sync.json' and '"+dir+"' in parents");
 const rem=GD.fid?await(await gf(U+'drive/v3/files/'+GD.fid+'?alt=media')).json():null;let up=!rem||gdDirty,ch=0;
 for(const k in SECS){const lt=S.ts[k]||0,r=rem&&rem.s&&rem.s[k];if(r&&r.ts>lt)ch+=applyRemote(k,r);else if(!r||r.ts<lt){S.ts[k]=lt||Date.now();up=true}}
 if(ch){save2();soft()}
 if(up){const body=JSON.stringify({s:Object.fromEntries(Object.keys(SECS).map(k=>[k,{ts:S.ts[k],json:JSON.stringify(SECS[k]())}]))});
 if(GD.fid)await gf(U+'upload/drive/v3/files/'+GD.fid+'?uploadType=media',{method:'PATCH',headers:{'Content-Type':'application/json'},body});
-else{const b='x'+Date.now(),m=JSON.stringify({name:'flc-sync.json',parents:['appDataFolder']});GD.fid=(await(await gf(U+'upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body:'--'+b+'\r\nContent-Type: application/json\r\n\r\n'+m+'\r\n--'+b+'\r\nContent-Type: application/json\r\n\r\n'+body+'\r\n--'+b+'--'})).json()).id}}
+else{const b='x'+Date.now(),m=JSON.stringify({name:'flc-sync.json',parents:[dir]});GD.fid=(await(await gf(U+'upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers:{'Content-Type':'multipart/related; boundary='+b},body:'--'+b+'\r\nContent-Type: application/json\r\n\r\n'+m+'\r\n--'+b+'\r\nContent-Type: application/json\r\n\r\n'+body+'\r\n--'+b+'--'})).json()).id}}
 gdDirty=false;gdSay('চালু · শেষ সিঙ্ক '+new Date().toLocaleTimeString('bn-BD',{hour:'numeric',minute:'2-digit',hour12:true}))}
-catch(e){gdNeed=true;gdSay('সংযোগ নেই ('+e.message+')'+(gdFlag()?' · পাতার যেকোনো জায়গায় ট্যাপ করলে আবার যুক্ত হবে':''))}finally{gdBusy=false}}
-setInterval(()=>{if(GD.cid&&gdFlag()){if(GD.tok&&Date.now()<GD.exp)gdSync();else gdNeed=true}},60000);
-addEventListener('pointerdown',()=>{if(gdNeed&&!gdBusy&&GD.cid&&gdFlag())gdSync(true)},{passive:true});
+catch(e){gdNeed=true;gdSay('সংযোগ নেই ('+e.message+')'+(gdFlag()?' · নিজে থেকেই আবার চেষ্টা হবে':''))}finally{gdBusy=false}}
+setInterval(()=>{if(navigator.onLine&&GD.cid&&gdFlag())gdSync()},30000);
 setTimeout(()=>{if(GD.cid&&gdFlag())gdSync()},800);
 ///GD
-addEventListener('visibilitychange',()=>{if(!document.hidden){startSync();if(GD.cid&&GD.tok)gdSync()}});addEventListener('online',()=>{startSync();if(GD.cid&&GD.tok)gdSync()});
+addEventListener('visibilitychange',()=>{if(!document.hidden){startSync();if(GD.cid&&gdFlag())gdSync()}});addEventListener('online',()=>{startSync();if(GD.cid&&gdFlag())gdSync()});
 addEventListener('message',async e=>{const m=e.data;if(!m||m.flc!='save'||e.source!==$('#flcf').contentWindow)return;let ok=false;
 try{const d=window.claude&&await claude.use('downloads');if(d){try{await d.save({filename:m.filename,data:m.data});ok=true}catch(x){if(x&&x.code==='declined')ok=true}}}catch(x){}
 e.source.postMessage({flc:'saved',id:m.id,ok},'*')});
